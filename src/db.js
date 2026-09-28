@@ -7,6 +7,7 @@ import { requireThat, validatePayment, cents, canSettle } from './domain.js';
 export class Store {
   constructor(path, config) {
     this.config = config;
+    this.creationAttempts = new Map();
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
@@ -108,6 +109,21 @@ export class Store {
   announce(order, event, text) {
     this.notify(`${event}:order`, order.channel_id, text,order.id);
     this.notify(`${event}:staff`, this.config.staffChannelId, `[${order.id}] ${text}`,order.id);
+  }
+  reserveCreation(sellerId) {
+    this.assertOwner();
+    const now=Date.now();
+    for (const [seller,attempt] of this.creationAttempts) {
+      if (!attempt.pending && attempt.nextAt<=now) this.creationAttempts.delete(seller);
+    }
+    const previous=this.creationAttempts.get(sellerId);
+    requireThat(!previous?.pending && (!previous || previous.nextAt<=now), 'Aguarde antes de criar outro pedido.');
+    const open=this.db.prepare("SELECT count(*) n FROM orders WHERE seller_id=? AND status NOT IN ('repassado','reembolsado','cancelado')").get(sellerId).n;
+    requireThat(open<this.config.maxOpenOrders, 'Limite de pedidos abertos atingido.');
+    // Reserve synchronously before any Discord call. One process owns this database.
+    const attempt={pending:true,nextAt:now+10000};
+    this.creationAttempts.set(sellerId,attempt);
+    return ()=>{attempt.pending=false;};
   }
   create(order) {
     return this.transaction(() => {

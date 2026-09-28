@@ -13,8 +13,6 @@ export function createWebhookServer({ store, config, ready=()=>true }) {
         return reply(ready() && !health.failingJobs?200:503,{ready:ready(),...health});
       }
       if(req.method!=='POST' || url.pathname!=='/webhooks/mercadopago')return reply(404);
-      const now=Date.now();bucket=Math.min(200,bucket+(now-last)*0.1);last=now;
-      if(bucket<1){req.resume();return reply(429);} bucket--;
       if(!String(req.headers['content-type']||'').toLowerCase().startsWith('application/json')){req.resume();return reply(415);}
       let length=0;const chunks=[];
       for await(const chunk of req) {
@@ -26,6 +24,9 @@ export function createWebhookServer({ store, config, ready=()=>true }) {
       try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return reply(400);}
       const event=verifyWebhook({url,headers:req.headers,body},config.webhookSecret);
       if(!event)return reply(401);
+      // Anonymous traffic must not consume the budget for authenticated deliveries.
+      const now=Date.now();bucket=Math.min(200,bucket+(now-last)*0.1);last=now;
+      if(bucket<1)return reply(429); bucket--;
       // FULL synchronous SQLite commit happens before acknowledgment.
       store.enqueue(event.eventId,event.paymentId);
       return reply(200,{received:true});

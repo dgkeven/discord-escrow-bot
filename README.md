@@ -11,14 +11,14 @@ As taxas são custeadas pela operação; o valor nominal do pedido é o valor do
 
 ## Estado de validação desta entrega
 
-- 40 testes automatizados passaram com Node 24.19.0: SQLite real, servidor HTTP
+- 58 testes automatizados passaram com Node 24.19.0: SQLite real, servidor HTTP
   local real e respostas externas simuladas. Incluem reinício, concorrência,
   assinatura, duplicidade, valor/recebedor divergente, reembolso e chargeback.
 - `npm run check` passou.
-- A instalação npm foi bloqueada pela rede do ambiente de desenvolvimento.
-  A dependência Discord, a auditoria npm e a integração real ainda não foram executadas.
-- A versão direta de `discord.js` está fixada. O `package-lock.json` deve ser gerado
-  por `npm install`, revisado e commitado antes da implantação; use `npm ci` depois.
+- O SDK Discord validou os 9 comandos sem login. A auditoria npm da revisão
+  retornou zero vulnerabilidades conhecidas. A integração real ainda não foi executada.
+- A versão direta de `discord.js` está fixada e o `package-lock.json` está versionado;
+  use `npm ci` para instalar as dependências.
 - A configuração de exemplo mantém produção desabilitada. Testes locais não
   certificam uma operação financeira real; conclua a homologação abaixo.
 
@@ -85,6 +85,8 @@ confere a conta Mercado Pago, o ID do bot e suas permissões.
 
 1. Vendedor usa `/vender comprador descricao preco`. Preço mínimo R$ 1,00,
    duas casas decimais; contas bot e venda para si próprio são rejeitadas.
+   O limite de pedidos é conferido antes de chamar o Discord. Cada vendedor pode
+   ter uma criação em andamento e deve aguardar 10 segundos entre tentativas.
 2. Canal e pedido são registrados antes do checkout. O link expira em 24 horas;
    falha ambígua de criação não gera uma segunda preferência automaticamente.
 3. Webhook assinado é persistido antes do HTTP 200. Um worker consulta a API,
@@ -130,6 +132,9 @@ e o estado de risco é preservado. O bot não promete proteção contra chargeba
 - `GET /healthz` retorna 200 quando o bot está disponível e não há falhas persistentes
   nas filas/conciliação; caso contrário, 503. Monitore externamente disponibilidade,
   filas, logs, espaço em disco e o canal da staff.
+- A cota do webhook é consumida somente após validação da assinatura e do corpo;
+  tráfego inválido não esgota a cota das entregas autenticadas. Configure também
+  limites de conexões e tráfego no proxy HTTPS para proteger os recursos do servidor.
 - Filas de pagamento e de mensagens persistem em SQLite e tentam novamente com
   atraso progressivo. Notificações Discord podem se repetir após falha de confirmação;
   esse reenvio não repete transações financeiras. Avisos indicam o estado na entrega.
