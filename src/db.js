@@ -177,7 +177,6 @@ export class Store {
         amount_cents:amount, refunded_cents:refunded, release_status:String(payment.money_release_status || ''), valid,
         updated_ms:Number.isFinite(updated)?updated:0, checked_at:Date.now() };
       const unchanged = previous && Object.keys(row).filter(k=>k!=='checked_at').every(k=>previous[k]===row[k]);
-      if (unchanged) { this.db.prepare('UPDATE payments SET checked_at=? WHERE id=?').run(row.checked_at,id); return; }
       this.db.prepare(`INSERT INTO payments VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         status=excluded.status,status_detail=excluded.status_detail,amount_cents=excluded.amount_cents,
         refunded_cents=excluded.refunded_cents,release_status=excluded.release_status,valid=excluded.valid,
@@ -189,12 +188,15 @@ export class Store {
       if (!valid || rows.some(p=>!p.valid) || active.length > 1) status='revisao';
       else if (rows.some(p=>p.status==='charged_back')) status='chargeback';
       else if (rows.some(p=>p.status==='in_mediation' || p.refunded_cents>0 && p.status!=='refunded')) status='revisao';
-      else if (row.status==='refunded' && (o.mp_payment_id===id || !o.mp_payment_id) && !active.length) status='reembolsado';
+      else if (!active.length && rows.some(p=>p.status==='refunded' && (o.mp_payment_id===p.id || !o.mp_payment_id))) status='reembolsado';
       else if (active.length===1 && active[0].status==='approved') {
         if (['aguardando_pagamento','criando_checkout'].includes(status)) status='pago';
         if (['cancelado','falha_checkout','reembolsado'].includes(status) || o.mp_payment_id && o.mp_payment_id!==active[0].id) status='revisao';
       } else if (['pago','repasse_pendente','repasse_em_execucao','repassado'].includes(status)) status='revisao';
       if (o.legacy_review) status='revisao';
+      // Recompute even for unchanged payments to recover orders stuck by older code.
+      // Repeated reconciliation must not duplicate audit entries or notifications.
+      if (unchanged && status===o.status) return;
       this.db.prepare(`UPDATE orders SET status=?,mp_payment_id=COALESCE(mp_payment_id,?),
         paid_at=COALESCE(paid_at,?),version=version+1 WHERE id=?`).run(status,
         valid && row.status==='approved'?id:null, valid && row.status==='approved'?new Date().toISOString():null,o.id);

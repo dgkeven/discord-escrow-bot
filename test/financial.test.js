@@ -37,6 +37,37 @@ function signed(id='123') {
   return {url:new URL(`https://example.com/webhooks/mercadopago?data.id=${id}`),headers:{'x-signature':`ts=${ts},v1=${signature}`,'x-request-id':requestId},body:{type:'payment',data:{id}}};
 }
 
+test('Reembolso total encerra pedido após cancelamento da tentativa adicional', async t=>{
+  const store=fixture(t);
+  store.recordPayment(makePayment());
+  store.recordPayment(makePayment({id:124,status:'pending'}));
+  const refunded=makePayment({status:'refunded',transaction_amount_refunded:150,date_last_updated:'2026-09-28T13:00:00Z'});
+  const cancelled=makePayment({id:124,status:'cancelled',date_last_updated:'2026-09-28T14:00:00Z'});
+  store.recordPayment(refunded);
+  store.recordPayment(cancelled);
+  await serviceFor(store,[refunded,cancelled]).refresh('ord_test');
+  assert.equal(store.get('ord_test').status,'reembolsado');
+});
+
+test('Conciliação recupera reembolso preso pela versão anterior sem duplicar avisos', async t=>{
+  const store=fixture(t);
+  store.recordPayment(makePayment());
+  const refunded=makePayment({status:'refunded',transaction_amount_refunded:150,date_last_updated:'2026-09-28T13:00:00Z'});
+  const cancelled=makePayment({id:124,status:'cancelled',date_last_updated:'2026-09-28T14:00:00Z'});
+  store.recordPayment(refunded);store.recordPayment(cancelled);
+  store.db.prepare("UPDATE orders SET status='revisao' WHERE id='ord_test'").run();
+  const service=serviceFor(store,[cancelled,refunded]);
+  await service.refresh('ord_test');
+  assert.equal(store.get('ord_test').status,'reembolsado');
+  const version=store.get('ord_test').version;
+  const audit=store.db.prepare('SELECT count(*) n FROM audit').get().n;
+  const messages=store.db.prepare('SELECT count(*) n FROM outbox').get().n;
+  await service.refresh('ord_test');
+  assert.equal(store.get('ord_test').version,version);
+  assert.equal(store.db.prepare('SELECT count(*) n FROM audit').get().n,audit);
+  assert.equal(store.db.prepare('SELECT count(*) n FROM outbox').get().n,messages);
+});
+
 test('Valores devem ter centavos exatos e limites',()=>{
   assert.equal(cents(150.90),15090);assert.equal(cents(0.29),29);
   for(const value of [0.001,NaN,Infinity,-1,1.001,1e20])assert.throws(()=>cents(value));
