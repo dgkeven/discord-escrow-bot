@@ -22,7 +22,7 @@ export function createWorker({ store, service, send }) {
           const message=order?{...row,content:`${row.content}\n\nEstado atual na entrega deste aviso: **${order.status}**. Consulte /pedido-status antes de agir.`}:row;
           store.assertOwner();await send(message);store.finish('outbox',row.id);
         }
-        catch { store.retry('outbox',row); }
+        catch { store.retry('outbox',row);console.error(JSON.stringify({event:'message_retry',queueId:row.id,channelId:row.channel_id})); }
       }
     } finally { running=false; }
   }

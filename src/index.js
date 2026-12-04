@@ -64,7 +64,7 @@ try {
   const staff=await guild.channels.fetch(config.staffChannelId);
   requireThat(staff?.isTextBased() && staff.permissionsFor(member)?.has([1024n,2048n]),'Bot não pode enviar no canal da staff.');
   // A crash during preference creation has an ambiguous result. Do not retry the POST.
-  for(const o of store.db.prepare("SELECT id FROM orders WHERE status='criando_checkout'").all())store.checkoutFailed(o.id);
+  for(const o of store.recoverableCheckouts())store.checkoutFailed(o.id,false);
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(config.port,config.host,resolve);});
   ready=true;
   console.log(JSON.stringify({event:'ready',mode:config.liveMode?'production':'test'}));

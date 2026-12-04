@@ -6,12 +6,12 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24'
-      - name: Install dependencies (commit the generated lockfile after initial validation)
-        run: npm install --ignore-scripts
+          node-version: '24.15.x'
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
       - name: Validate Discord import and command payloads

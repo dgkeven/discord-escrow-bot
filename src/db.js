@@ -30,12 +30,12 @@ export class Store {
       );
       CREATE TABLE IF NOT EXISTS inbox (
         id TEXT PRIMARY KEY, payment_id TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-        next_at INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0
+        next_at INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS outbox (
         id INTEGER PRIMARY KEY, dedupe TEXT UNIQUE NOT NULL, channel_id TEXT NOT NULL,
         content TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0,
-        sent INTEGER NOT NULL DEFAULT 0
+        sent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS payouts (
         order_id TEXT PRIMARY KEY REFERENCES orders(id), operator TEXT NOT NULL, reference TEXT UNIQUE,
@@ -57,6 +57,13 @@ export class Store {
         if (!columns.has(name)) this.db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${type}`);
       }
       if (!this.db.prepare('PRAGMA table_info(outbox)').all().some(c=>c.name==='order_id')) this.db.exec('ALTER TABLE outbox ADD COLUMN order_id TEXT');
+      for (const table of ['inbox','outbox']) {
+        const hasCreatedAt=this.db.prepare(`PRAGMA table_info(${table})`).all().some(c=>c.name==='created_at');
+        if (!hasCreatedAt) {
+          this.db.exec(`ALTER TABLE ${table} ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`);
+          this.db.prepare(`UPDATE ${table} SET created_at=? WHERE created_at=0`).run(Date.now());
+        }
+      }
       if (legacy) {
         for (const order of this.db.prepare('SELECT * FROM orders').all()) {
           this.audit(order.id, 'migration', 'legacy_review', { previousStatus: order.status });
@@ -104,7 +111,7 @@ export class Store {
       .run(id, actor, action, JSON.stringify(details), new Date().toISOString());
   }
   notify(key, channel, content, orderId=null) {
-    this.db.prepare('INSERT OR IGNORE INTO outbox(dedupe,channel_id,content,order_id) VALUES (?,?,?,?)').run(key, channel, content,orderId);
+    this.db.prepare('INSERT OR IGNORE INTO outbox(dedupe,channel_id,content,order_id,created_at) VALUES (?,?,?,?,?)').run(key, channel, content,orderId,Date.now());
   }
   announce(order, event, text) {
     this.notify(`${event}:order`, order.channel_id, text,order.id);
@@ -148,13 +155,16 @@ export class Store {
       this.announce(o, `checkout:${id}`, `Pedido ${id}: ${o.description}\nValor: R$ ${(o.amount_cents/100).toFixed(2)}\nComprador: <@${o.buyer_id}> | Vendedor: <@${o.seller_id}>\nPagamento: ${preference.url}\nO recebedor é a conta da operação. Repasse e reembolso são manuais; não há garantia automática de custódia. Aguarde a confirmação do pagamento antes do envio.`);
     });
   }
-  checkoutFailed(id) {
+  checkoutFailed(id, notify = true) {
     this.transaction(() => {
       this.assertOwner();
-      this.db.prepare("UPDATE orders SET status='falha_checkout',version=version+1 WHERE id=? AND status='criando_checkout'").run(id);
-      this.audit(id, 'system', 'checkout_failed');
+      // A failed or interrupted POST may already have created a preference.
+      // Preserve the order for API reconciliation; never turn ambiguity into a
+      // terminal state that ordinary reconciliation will stop revisiting.
+      const updated=this.db.prepare("UPDATE orders SET status='revisao',version=version+1,reconcile_at=0 WHERE id=? AND status IN ('criando_checkout','falha_checkout')").run(id);
+      if(updated.changes)this.audit(id, 'system', 'checkout_ambiguous');
       const o = this.get(id);
-      this.announce(o, `checkout-failed:${id}`, 'Falha ao criar checkout. Não pague nem recrie este pedido antes da conferência da staff. Use /pedido-status.');
+      if (notify) this.announce(o, `checkout-ambiguous:${id}`, 'Não foi possível confirmar a criação do checkout. A conciliação automática verificará se houve pagamento. Não pague nem crie outro pedido antes da conferência da staff.');
     });
   }
   paymentRows(id) { return this.db.prepare('SELECT * FROM payments WHERE order_id=?').all(id); }
@@ -266,7 +276,7 @@ export class Store {
       this.announce(o,`payout-done:${id}`,`Staff <@${actor}> registrou repasse manual concluído. Comprovante: ${reference}. Estado atual: ${status}. Este registro não é uma confirmação bancária automática.`);
     });
   }
-  enqueue(id,paymentId) { this.assertOwner(); this.db.prepare('INSERT OR IGNORE INTO inbox(id,payment_id) VALUES (?,?)').run(id,paymentId); }
+  enqueue(id,paymentId) { this.assertOwner(); this.db.prepare('INSERT OR IGNORE INTO inbox(id,payment_id,created_at) VALUES (?,?,?)').run(id,paymentId,Date.now()); }
   due(table,limit=10) {
     requireThat(['inbox','outbox'].includes(table),'Fila inválida.');
     return this.db.prepare(`SELECT * FROM ${table} WHERE ${table==='inbox'?'done':'sent'}=0 AND next_at<=? ORDER BY next_at,id LIMIT ?`).all(Date.now(),limit);
@@ -282,6 +292,7 @@ export class Store {
   }
   schedule(id,delay=300000,failed=false) { this.db.prepare(`UPDATE orders SET reconcile_at=?,reconcile_failures=${failed?'reconcile_failures+1':'0'} WHERE id=?`).run(Date.now()+delay,id); }
   dueOrders() { return this.db.prepare('SELECT * FROM orders WHERE reconcile_at<=? ORDER BY reconcile_at LIMIT 5').all(Date.now()); }
+  recoverableCheckouts() { return this.db.prepare("SELECT id FROM orders WHERE status IN ('criando_checkout','falha_checkout')").all(); }
   reminders() {
     const limit=new Date(Date.now()-this.config.reminderDays*86400000).toISOString();
     for (const o of this.db.prepare("SELECT * FROM orders WHERE paid_at<=? AND status IN ('pago','disputa','repasse_pendente','repasse_em_execucao','reembolso_pendente','revisao')").all(limit)) {
@@ -291,6 +302,13 @@ export class Store {
   health() {
     return { pendingPayments:this.db.prepare('SELECT count(*) n FROM inbox WHERE done=0').get().n,
       pendingMessages:this.db.prepare('SELECT count(*) n FROM outbox WHERE sent=0').get().n,
+      oldestPaymentAgeMs:this.oldestAge('inbox','done'),oldestMessageAgeMs:this.oldestAge('outbox','sent'),
       failingJobs:this.db.prepare('SELECT (SELECT count(*) FROM inbox WHERE done=0 AND attempts>=5)+(SELECT count(*) FROM outbox WHERE sent=0 AND attempts>=5)+(SELECT count(*) FROM orders WHERE reconcile_failures>=5) n').get().n };
+  }
+  oldestAge(table,completedColumn) {
+    requireThat(['inbox','outbox'].includes(table),'Fila inválida.');
+    const row=this.db.prepare(`SELECT min(created_at) created FROM ${table} WHERE ${completedColumn}=0`).get();
+    if(row.created===null)return 0;
+    return Math.max(0,Date.now()-row.created);
   }
 }

@@ -29,7 +29,7 @@ export async function execute(i,ctx) {
     try { order=ctx.store.create({id,guild_id:i.guildId,channel_id:channel.id,buyer_id:buyer.id,seller_id:i.user.id,description,amount_cents:amount}); }
     catch(error){await channel.delete('Pedido não foi registrado').catch(()=>{});throw error;}
     try { ctx.store.checkout(id,await ctx.mp.createPreference(order)); }
-    catch { ctx.store.checkoutFailed(id);return i.editReply({content:`Pedido <#${channel.id}> exige conferência: checkout não confirmado. A staff foi notificada.`}); }
+    catch { ctx.store.checkoutFailed(id);return i.editReply({content:`Pedido <#${channel.id}> exige conferência: checkout não confirmado. A staff foi notificada e a conciliação verificará se houve pagamento.`}); }
     return i.editReply({content:`Pedido criado em <#${channel.id}>. O link será publicado pela fila de notificações.`});
   } finally { release(); }
 }

@@ -88,7 +88,8 @@ confere a conta Mercado Pago, o ID do bot e suas permissões.
    O limite de pedidos é conferido antes de chamar o Discord. Cada vendedor pode
    ter uma criação em andamento e deve aguardar 10 segundos entre tentativas.
 2. Canal e pedido são registrados antes do checkout. O link expira em 24 horas;
-   falha ambígua de criação não gera uma segunda preferência automaticamente.
+   falha ambígua de criação não gera uma segunda preferência automaticamente. O
+   pedido fica em revisão e a conciliação procura pagamentos pela referência externa.
 3. Webhook assinado é persistido antes do HTTP 200. Um worker consulta a API,
    verifica referência, BRL, valor integral, recebedor e ambiente. A busca periódica
    por referência também descobre pagamentos sem webhook.
@@ -130,8 +131,9 @@ e o estado de risco é preservado. O bot não promete proteção contra chargeba
 ## Recuperação e observabilidade
 
 - `GET /healthz` retorna 200 quando o bot está disponível e não há falhas persistentes
-  nas filas/conciliação; caso contrário, 503. Monitore externamente disponibilidade,
-  filas, logs, espaço em disco e o canal da staff.
+  nas filas/conciliação; caso contrário, 503. A resposta inclui tamanho e idade do item
+  mais antigo nas filas. Monitore externamente disponibilidade, filas, logs, espaço em
+  disco e o canal da staff.
 - A cota do webhook é consumida somente após validação da assinatura e do corpo;
   tráfego inválido não esgota a cota das entregas autenticadas. Configure também
   limites de conexões e tráfego no proxy HTTPS para proteger os recursos do servidor.

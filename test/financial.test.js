@@ -175,6 +175,13 @@ test('Falha do Discord não desfaz pagamento e mensagem permanece na fila',async
   await worker.tick();assert.equal(store.get('ord_test').status,'pago');
   assert.ok(store.health().pendingMessages>0);assert.equal(store.health().pendingPayments,0);
 });
+test('Falha do envio Discord é registrada para observabilidade',async t=>{
+  const store=fixture(t);store.notify('notice','staff','Aviso');
+  const original=console.error,calls=[];console.error=(...args)=>calls.push(args);
+  try { await createWorker({store,service:serviceFor(store),send:async()=>{throw Error('offline')}}).tick(); }
+  finally { console.error=original; }
+  assert.equal(calls.length,3);assert.ok(calls.every(args=>/message_retry/.test(args[0])));
+});
 test('Conciliação descobre pagamento sem webhook',async t=>{
   const store=fixture(t);await serviceFor(store).refresh('ord_test');assert.equal(store.get('ord_test').status,'pago');
 });
@@ -220,11 +227,23 @@ test('HTTP só confirma após persistir e recusa assinatura inválida',async t=>
   store.enqueue=()=>{throw Error('disk full')};
   const failed=await fetch(url,{method:'POST',headers:{...request.headers,'content-type':'application/json'},body:JSON.stringify(request.body)});assert.equal(failed.status,503);
 });
-test('Checkout inclui permissão explícita do bot; falha preserva pedido para análise',async t=>{
+test('Checkout inclui permissão explícita do bot; falha ambígua fica em revisão',async t=>{
   const store=new Store(':memory:',config);t.after(()=>store.close());let overwrites;
   const i={id:'123456',user:{id:'seller'},guildId:'guild',guild:{roles:{everyone:{id:'everyone'}},members:{fetch:async()=>({})},channels:{create:async payload=>{overwrites=payload.permissionOverwrites;return{id:'channel',delete:async()=>{}}}}},options:{getUser:()=>({id:'buyer',bot:false}),getString:()=> 'Camiseta',getNumber:()=>150},editReply:async()=>{}};
   await vender.execute(i,{store,config,client:{user:{id:'bot'}},mp:{createPreference:async()=>{throw Error('offline')}}});
-  assert.ok(overwrites.find(o=>o.id==='bot').allow.includes(1024n));assert.equal(store.get('ord_123456').status,'falha_checkout');
+  assert.ok(overwrites.find(o=>o.id==='bot').allow.includes(1024n));assert.equal(store.get('ord_123456').status,'revisao');
+  assert.ok(store.db.prepare("SELECT 1 FROM audit WHERE order_id='ord_123456' AND action='checkout_ambiguous'").get());
+  assert.ok(store.get('ord_123456').reconcile_at<=Date.now());
+});
+test('Reinício agenda conciliação para checkout interrompido sem repetir aviso',t=>{
+  const store=new Store(':memory:',config);t.after(()=>store.close());
+  store.create({id:'ord_test',guild_id:'guild',channel_id:'channel',buyer_id:'buyer',seller_id:'seller',description:'Camiseta',amount_cents:15000});
+  const recover=store.recoverableCheckouts();assert.deepEqual(recover.map(o=>o.id),['ord_test']);
+  store.checkoutFailed('ord_test');assert.equal(store.get('ord_test').status,'revisao');
+  const count=store.db.prepare("SELECT count(*) n FROM outbox WHERE dedupe='checkout-ambiguous:ord_test:order'").get().n;
+  store.db.prepare("UPDATE orders SET status='criando_checkout' WHERE id='ord_test'").run();
+  store.checkoutFailed('ord_test',false);assert.equal(store.get('ord_test').status,'revisao');
+  assert.equal(store.db.prepare("SELECT count(*) n FROM outbox WHERE dedupe='checkout-ambiguous:ord_test:order'").get().n,count);
 });
 test('Cliente MP trata falha sem expor corpo nem repetir POST',async()=>{
   let calls=0;const mp=new MercadoPago({accessToken:'private'},async()=>{calls++;return {ok:false,status:500,json:async()=>({secret:'private'})}});
@@ -271,6 +290,10 @@ test('Falha da API impede autorização sem confiar no estado local pago',async 
 test('Falhas persistentes de conciliação afetam a saúde do serviço',t=>{
   const store=fixture(t);for(let i=0;i<5;i++)store.schedule('ord_test',1000,true);
   assert.equal(store.health().failingJobs,1);store.schedule('ord_test');assert.equal(store.health().failingJobs,0);
+});
+test('Saúde informa idade das filas pendentes',t=>{
+  const store=fixture(t);store.enqueue('event','123');store.notify('notice','staff','Aviso');
+  const health=store.health();assert.ok(health.oldestPaymentAgeMs>=0);assert.ok(health.oldestMessageAgeMs>=0);
 });
 test('Checkout diferencia URL de teste e produção e inclui vencimento',async()=>{
   let payload;
